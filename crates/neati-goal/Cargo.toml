@@ -1,0 +1,13 @@
+[package]
+name = "neati-goal"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+goal-core = { path = "../goal-core" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

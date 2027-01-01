@@ -1,0 +1,5 @@
+{
+  "name": "neati",
+  "version": "0.1.0",
+  "description": "Records a goal while Claude Code works on it and writes the review that Winc plays back."
+}

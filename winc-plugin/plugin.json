@@ -1,0 +1,26 @@
+{
+  "$schema": "https://winc.si/schema/plugin.schema.json",
+  "manifestVersion": 1,
+  "type": "code",
+  "id": "neati.goal",
+  "name": "Neati Goal",
+  "description": "Plays back what an agent changed for a goal, step by step, next to the code.",
+  "version": "0.1.0",
+  "winc": ">=0.4.0",
+  "categories": ["ai"],
+  "permissions": [
+    { "kind": "process", "command": "${plugin:dir}/bin/neati-goal" },
+    "file",
+    "terminals"
+  ],
+  "main": {
+    "command": "${plugin:dir}/bin/neati-goal plugin",
+    "platforms": ["macos", "linux"],
+    "documents": ["*"]
+  },
+  "contributes": {
+    "pages": [
+      { "id": "playback", "title": "Goal", "where": "panel", "icon": "winc:run" }
+    ]
+  }
+}

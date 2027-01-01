@@ -1,0 +1,4 @@
+/target
+/winc-plugin/bin
+/claude-plugin/bin
+.DS_Store
