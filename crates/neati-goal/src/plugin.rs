@@ -1,5 +1,6 @@
 //! The main process of the Winc plugin: follows the database, draws the page and moves the editor.
 
+use crate::language::Language;
 use crate::page::{self, Mode, View};
 use crate::wire;
 use goal_core::review::{self, Review, Step};
@@ -21,8 +22,8 @@ struct Document {
 
 /// What an answer from Winc continues.
 enum Pending {
-    /// Paste this request into the terminal that runs Claude Code.
-    Terminals(String),
+    /// Paste the command into the terminal that runs Claude Code.
+    Terminals,
     Paste,
 }
 
@@ -40,6 +41,7 @@ struct Plugin<W> {
     requests: Vec<Feedback>,
     mode: Mode,
     at: Option<usize>,
+    language: Language,
 }
 
 pub fn run() -> Result<()> {
@@ -56,17 +58,15 @@ pub fn run() -> Result<()> {
     let mut plugin = Plugin::new(std::io::stdout(), store);
     let mut seen = plugin.store.version()?;
     loop {
-        match messages.recv_timeout(POLL) {
+        let done = match messages.recv_timeout(POLL) {
             Ok(message) if message["method"] == "winc/exit" => return Ok(()),
-            Ok(message) => plugin.receive(&message)?,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let version = plugin.store.version()?;
-                if version != seen {
-                    seen = version;
-                    plugin.reload()?;
-                }
-            }
+            Ok(message) => plugin.receive(&message),
+            Err(mpsc::RecvTimeoutError::Timeout) => plugin.follow(&mut seen),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+        };
+        // One failure, such as a busy database, must not take the page down.
+        if let Err(error) = done {
+            eprintln!("neati-goal: {error}");
         }
     }
 }
@@ -87,7 +87,18 @@ impl<W: std::io::Write> Plugin<W> {
             requests: Vec::new(),
             mode: Mode::default(),
             at: None,
+            language: Language::default(),
         }
+    }
+
+    /// Reloads when another process has written to the database since `seen`.
+    fn follow(&mut self, seen: &mut i64) -> Result<()> {
+        let version = self.store.version()?;
+        if version != *seen {
+            self.reload()?;
+            *seen = version;
+        }
+        Ok(())
     }
 
     fn notify(&mut self, method: &str, params: Value) -> Result<()> {
@@ -105,8 +116,9 @@ impl<W: std::io::Write> Plugin<W> {
         Ok(wire::write(&mut self.out, &message)?)
     }
 
-    fn say(&mut self, text: &str) -> Result<()> {
-        self.notify("winc/notify", json!({"message": text}))
+    fn say(&mut self, english: &'static str, korean: &'static str) -> Result<()> {
+        let message = self.language.pick(english, korean);
+        self.notify("winc/notify", json!({"message": message}))
     }
 
     fn receive(&mut self, message: &Value) -> Result<()> {
@@ -116,10 +128,18 @@ impl<W: std::io::Write> Plugin<W> {
         };
         match method {
             "winc/initialize" | "winc/workspaceChanged" => {
+                if method == "winc/initialize" {
+                    self.language = language(params);
+                }
                 let path = params["workspace"]["path"].as_str();
                 self.root = path.and_then(|path| git::root_of(Path::new(path)));
                 self.at = None;
                 self.reload()
+            }
+            "winc/settingsChanged" => {
+                self.language = language(params);
+                self.mark_all()?;
+                self.draw()
             }
             "winc/pageOpened" => {
                 self.pages.insert(text(params, "page"));
@@ -215,6 +235,7 @@ impl<W: std::io::Write> Plugin<W> {
             mode: self.mode,
             at: self.at,
             lost,
+            language: self.language,
         });
         for page in self.pages.clone() {
             self.notify("winc/render", json!({"page": page, "nodes": nodes}))?;
@@ -252,7 +273,7 @@ impl<W: std::io::Write> Plugin<W> {
                     return Ok(());
                 };
                 if !path.exists() {
-                    return self.say("삭제된 파일입니다.");
+                    return self.say("This file was deleted.", "삭제된 파일입니다.");
                 }
                 self.notify("winc/openFile", json!({"path": path}))
             }
@@ -302,8 +323,8 @@ impl<W: std::io::Write> Plugin<W> {
         let params = json!({
             "id": format!("goal-{}-{}", goal.id, place.file),
             "title": place.file,
-            "left": {"title": "Goal 시작 시점", "text": before},
-            "right": {"title": "현재", "path": goal.root.join(&place.file)},
+            "left": {"title": self.language.pick("When the goal started", "Goal 시작 시점"), "text": before},
+            "right": {"title": self.language.pick("Now", "현재"), "path": goal.root.join(&place.file)},
         });
         self.request("winc/showDiff", params, None)
     }
@@ -323,7 +344,7 @@ impl<W: std::io::Write> Plugin<W> {
         let here = self.line().filter(|(path, ..)| *path == document.path);
         let items = match (here, self.step()) {
             (Some((_, line, _)), Some(step)) => {
-                let (name, tone) = page::label(step.kind);
+                let (name, tone) = page::label(step.kind, self.language);
                 json!([{"line": line, "text": format!("◀ {name}: {}", step.title), "tone": tone,
                         "icon": "winc:run", "tooltip": step.why}])
             }
@@ -337,19 +358,14 @@ impl<W: std::io::Write> Plugin<W> {
         let (Some(goal), Some(step)) = (&self.goal, self.step()) else {
             return Ok(());
         };
-        if request.is_empty() {
+        if request.is_empty() || goal.status == Status::Approved {
             return Ok(());
         }
         let place = step.place.as_ref().map(page::position).unwrap_or_default();
         self.store
             .add_feedback(goal.id, &step.title, &place, request)?;
         self.reload()?;
-        let prompt = "/neati:fix".to_owned();
-        self.request(
-            "winc/listTerminals",
-            json!({}),
-            Some(Pending::Terminals(prompt)),
-        )
+        self.request("winc/listTerminals", json!({}), Some(Pending::Terminals))
     }
 
     fn answered(&mut self, message: &Value) -> Result<()> {
@@ -359,40 +375,47 @@ impl<W: std::io::Write> Plugin<W> {
         else {
             return Ok(());
         };
-        const SAVED: &str = "수정 요청을 저장했습니다. Claude Code에서 /neati:fix 를 실행하세요.";
+        let saved = |plugin: &mut Self| {
+            plugin.say(
+                "Your request is saved. Run /neati:fix in Claude Code.",
+                "수정 요청을 저장했습니다. Claude Code에서 /neati:fix 를 실행하세요.",
+            )
+        };
         match pending {
-            Pending::Terminals(prompt) => {
+            Pending::Terminals => {
                 let list = message["result"]["terminals"].as_array();
                 let tab = list.and_then(|list| claude(list)).cloned();
                 match tab {
                     Some(tab) => {
-                        let params = json!({"tab": tab, "text": prompt, "show": true});
+                        let params = json!({"tab": tab, "text": "/neati:fix", "show": true});
                         self.request("winc/pasteTerminalText", params, Some(Pending::Paste))
                     }
-                    None => self.say(SAVED),
+                    None => saved(self),
                 }
             }
-            Pending::Paste if message.get("error").is_some() => self.say(SAVED),
-            Pending::Paste => {
-                self.say("Claude 터미널에 /neati:fix 를 넣었습니다. Enter를 누르면 시작합니다.")
-            }
+            Pending::Paste if message.get("error").is_some() => saved(self),
+            Pending::Paste => self.say(
+                "/neati:fix is in the Claude terminal. Press Enter there to start.",
+                "Claude 터미널에 /neati:fix 를 넣었습니다. Enter를 누르면 시작합니다.",
+            ),
         }
     }
 }
 
-/// The terminal that runs Claude Code, the active one first.
+/// The terminal that runs Claude Code. A title may only mention it, so the process counts more.
 fn claude(terminals: &[Value]) -> Option<&Value> {
-    let runs = |terminal: &&Value| {
-        ["process", "title"].iter().any(|key| {
-            let name = terminal[key].as_str().unwrap_or_default().to_lowercase();
-            name.contains("claude")
-        })
+    let names = |terminal: &Value, key: &str| {
+        let name = terminal[key].as_str().unwrap_or_default();
+        name.to_lowercase().contains("claude")
     };
-    let found = terminals
-        .iter()
-        .filter(runs)
-        .max_by_key(|terminal| terminal["active"] == true);
+    let found = (terminals.iter())
+        .filter(|terminal| names(terminal, "process") || names(terminal, "title"))
+        .max_by_key(|terminal| (names(terminal, "process"), terminal["active"] == true));
     found.map(|terminal| &terminal["tab"])
+}
+
+fn language(params: &Value) -> Language {
+    Language::of_setting(params["settings"]["language"].as_str())
 }
 
 fn text(params: &Value, key: &str) -> String {

@@ -7,20 +7,54 @@
   "description": "Plays back what an agent changed for a goal, step by step, next to the code.",
   "version": "0.1.0",
   "winc": ">=0.4.0",
-  "categories": ["ai"],
+  "categories": [
+    "ai"
+  ],
   "permissions": [
-    { "kind": "process", "command": "${plugin:dir}/bin/neati-goal" },
+    {
+      "kind": "process",
+      "command": "${plugin:dir}/bin/neati-goal"
+    },
     "file",
     "terminals"
   ],
   "main": {
     "command": "${plugin:dir}/bin/neati-goal plugin",
-    "platforms": ["macos", "linux"],
-    "documents": ["*"]
+    "platforms": [
+      "macos",
+      "linux"
+    ],
+    "documents": [
+      "*"
+    ]
   },
   "contributes": {
     "pages": [
-      { "id": "playback", "title": "Goal", "where": "panel", "icon": "winc:run" }
+      {
+        "id": "playback",
+        "title": "Goal",
+        "where": "panel",
+        "icon": "winc:run"
+      }
+    ],
+    "settings": [
+      {
+        "key": "language",
+        "title": "Language",
+        "description": "Language of the Goal panel.",
+        "type": "choice",
+        "options": [
+          "auto",
+          "en",
+          "ko"
+        ],
+        "optionLabels": [
+          "System language",
+          "English",
+          "한국어"
+        ],
+        "default": "auto"
+      }
     ]
   }
 }

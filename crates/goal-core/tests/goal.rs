@@ -97,6 +97,8 @@ fn the_first_real_prompt_starts_the_goal_with_the_files_as_they_are() {
     std::fs::write(repo.root.join("mine.txt"), "not the agent's\n").unwrap();
     let index = git(&repo.root, &["status", "--porcelain"]);
     repo.hook("UserPromptSubmit", json!({"prompt": "/clear"}));
+    let notice = "<task-notification>\n<task-id>b1</task-id>";
+    repo.hook("UserPromptSubmit", json!({"prompt": notice}));
     assert_eq!(repo.store.open_goal(&repo.root).unwrap(), None);
     repo.hook(
         "UserPromptSubmit",
@@ -190,7 +192,9 @@ fn a_second_review_marks_only_the_lines_that_changed_since_the_first() {
     repo.store
         .add_feedback(goal.id, "third", "a.txt:3", "check again")
         .unwrap();
-    assert_eq!(repo.store.open_feedback(goal.id).unwrap().len(), 1);
+    let requests = repo.store.open_feedback(goal.id).unwrap();
+    assert_eq!(requests.len(), 1);
+    repo.store.show_feedback(&requests).unwrap();
 
     repo.write("a.txt", "1\n2\nthree!\n");
     let review = repo.submit(steps).unwrap();
@@ -224,4 +228,87 @@ fn recorded_commands_are_private() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn a_run_in_the_background_proves_nothing() {
+    let mut repo = Repo::new();
+    repo.hook("UserPromptSubmit", json!({"prompt": "work"}));
+    let asked =
+        json!({"tool_name": "Bash", "tool_input": {"command": "slow", "run_in_background": true}});
+    repo.hook("PostToolUse", asked);
+    let moved = json!({"tool_name": "Bash", "tool_input": {"command": "moved"}, "tool_response": {"backgroundTaskId": "b1"}});
+    repo.hook("PostToolUse", moved);
+    let test =
+        |command: &str| json!({"kind": "test", "title": "t", "why": "w", "command": command});
+    let review = repo.submit(json!([test("slow"), test("moved")])).unwrap();
+    assert!(
+        review
+            .steps
+            .iter()
+            .all(|step| step.proof == Some(Proof::Unclear))
+    );
+}
+
+#[test]
+fn a_request_the_agent_has_not_read_survives_its_review() {
+    let mut repo = Repo::new();
+    repo.hook("UserPromptSubmit", json!({"prompt": "work"}));
+    let goal = repo.store.open_goal(&repo.root).unwrap().unwrap();
+    repo.store.add_feedback(goal.id, "s", "", "read").unwrap();
+    let shown = repo.store.open_feedback(goal.id).unwrap();
+    repo.store.show_feedback(&shown).unwrap();
+    repo.store
+        .add_feedback(goal.id, "s", "", "too late")
+        .unwrap();
+    repo.submit(json!([{"kind": "ask", "title": "t", "why": "w"}]))
+        .unwrap();
+    let left = repo.store.open_feedback(goal.id).unwrap();
+    assert_eq!(
+        left.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(),
+        ["too late"]
+    );
+}
+
+#[test]
+fn files_outside_a_sparse_checkout_are_not_deletions() {
+    let repo = Repo::new();
+    std::fs::create_dir(repo.root.join("far")).unwrap();
+    std::fs::write(repo.root.join("far/b.txt"), "b\n").unwrap();
+    git(&repo.root, &["add", "."]);
+    git(
+        &repo.root,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "far",
+        ],
+    );
+    let before = git::snapshot(&repo.root).unwrap();
+    git(&repo.root, &["sparse-checkout", "set", "near"]);
+    assert!(!repo.root.join("far/b.txt").exists());
+    let after = git::snapshot(&repo.root).unwrap();
+    assert_eq!(git::diff(&repo.root, &before, &after).unwrap(), []);
+    let left = std::fs::read_dir(repo.root.join(".git")).unwrap();
+    assert!(
+        left.flatten()
+            .all(|file| !file.file_name().to_string_lossy().starts_with("neati"))
+    );
+}
+
+#[test]
+fn edits_through_a_symlinked_path_are_recorded() {
+    let repo = Repo::new();
+    repo.hook("UserPromptSubmit", json!({"prompt": "work"}));
+    let link = repo.dir.path().join("link");
+    std::os::unix::fs::symlink(&repo.root, &link).unwrap();
+    let edit = json!({"tool_name": "Edit", "tool_input": {"file_path": link.join("a.txt")}});
+    repo.hook("PostToolUse", edit);
+    let goal = repo.store.open_goal(&repo.root).unwrap().unwrap();
+    let last = repo.store.events(goal.id).unwrap().pop().unwrap();
+    assert_eq!((last.kind.as_str(), last.text.as_str()), ("edit", "a.txt"));
 }

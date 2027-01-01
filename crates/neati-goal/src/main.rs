@@ -1,6 +1,7 @@
 //! One program for the three sides of a goal: the Claude Code hook that records it, the commands
 //! Claude runs to write its review, and the Winc plugin that plays the review back.
 
+mod language;
 mod page;
 mod plugin;
 mod wire;
@@ -96,11 +97,15 @@ fn status() -> Result<()> {
     for event in store
         .events(goal.id)?
         .iter()
-        .filter(|event| event.kind == "command")
+        .filter(|event| event.kind == "command" || event.kind == "background")
     {
         println!(
             "  [{}] {}",
-            if event.ok { "ok" } else { "failed" },
+            match (event.ok, event.kind.as_str()) {
+                (false, _) => "failed",
+                (true, "background") => "in background",
+                (true, _) => "ok",
+            },
             event.text
         );
     }
@@ -108,13 +113,13 @@ fn status() -> Result<()> {
     if !requests.is_empty() {
         println!("\nopen requests from the user:");
     }
-    for request in requests {
+    for request in &requests {
         println!(
             "  #{} {} ({}): {}",
             request.id, request.step, request.place, request.text
         );
     }
-    Ok(())
+    store.show_feedback(&requests)
 }
 
 fn review() -> Result<()> {
@@ -129,7 +134,7 @@ fn review() -> Result<()> {
             Some(Proof::Failed) => "the last recorded run failed",
             Some(Proof::Outdated) => "files were edited after the last run",
             Some(Proof::Unclear) => {
-                "the exit status is not that of the check. Run it without a pipe"
+                "whether it passed is unknown. Run it alone, in the foreground and without a pipe"
             }
             Some(Proof::Passed) | None => continue,
         };

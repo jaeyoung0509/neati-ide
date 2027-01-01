@@ -1,12 +1,13 @@
 //! Snapshots and diffs through the `git` program.
 //!
-//! A snapshot is a tree object of the whole working directory, untracked files included. It is
-//! written through a temporary index, so the user's index and files stay untouched.
+//! A snapshot is a tree object of the whole working directory, with untracked files that are not
+//! ignored. It is written through a copy of the index, so the user's index and files stay untouched.
 
 use crate::Result;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 fn command(root: &Path) -> Command {
     let mut command = Command::new("git");
@@ -36,23 +37,32 @@ pub fn root_of(from: &Path) -> Option<PathBuf> {
 
 /// Writes the working directory as a tree and returns its id.
 pub fn snapshot(root: &Path) -> Result<String> {
-    let index = std::env::temp_dir().join(format!(
-        "neati-goal-{}-{:?}.index",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = std::fs::remove_file(&index);
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let index = run(command(root).args(["rev-parse", "--git-path", "index"]))?;
+    let index = root.join(index.trim_end_matches('\n'));
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let copy = index.with_file_name(format!("neati-goal-{}-{count}.index", std::process::id()));
     let result = (|| {
-        let with_index =
-            |args: &[&str]| run(command(root).args(args).env("GIT_INDEX_FILE", &index));
-        if with_index(&["read-tree", "HEAD"]).is_err() {
-            with_index(&["read-tree", "--empty"])?;
+        let with_copy = |args: &[&str]| run(command(root).args(args).env("GIT_INDEX_FILE", &copy));
+        if index.exists() {
+            copy_index(&index, &copy)?;
+        } else {
+            with_copy(&["read-tree", "--empty"])?;
         }
-        with_index(&["add", "-A", "--", "."])?;
-        Ok(with_index(&["write-tree"])?.trim().to_owned())
+        with_copy(&["add", "-A", "--", "."])?;
+        Ok(with_copy(&["write-tree"])?.trim().to_owned())
     })();
-    let _ = std::fs::remove_file(&index);
+    let _ = std::fs::remove_file(&copy);
     result
+}
+
+/// Copies the index with its modification time: git compares that with the files to find the ones
+/// that may have changed right after the index was written.
+fn copy_index(from: &Path, to: &Path) -> Result<()> {
+    std::fs::copy(from, to)?;
+    let modified = std::fs::metadata(from)?.modified()?;
+    let file = std::fs::File::options().write(true).open(to)?;
+    Ok(file.set_modified(modified)?)
 }
 
 /// Keeps `tree` from being garbage collected, under `refs/neati-goal/<name>`.
@@ -85,6 +95,9 @@ pub fn diff(root: &Path, old: &str, new: &str) -> Result<Vec<FileDiff>> {
             "core.quotePath=false",
             "diff",
             "--no-ext-diff",
+            "--no-textconv",
+            "--submodule=short",
+            "--inter-hunk-context=0",
             "--no-color",
         ])
         .args([
@@ -119,11 +132,9 @@ fn parse(text: &str) -> Vec<FileDiff> {
                 }
                 _ => {}
             }
-        } else if let Some(rest) = line.strip_prefix("diff --git a/") {
-            // Without renames both sides carry the same path: "P b/P".
-            let path = rest.get(..rest.len().saturating_sub(3) / 2).unwrap_or(rest);
+        } else if let Some(sides) = line.strip_prefix("diff --git ") {
             files.push(FileDiff {
-                path: path.to_owned(),
+                path: path(sides),
                 ..FileDiff::default()
             });
         } else if line.starts_with("deleted file mode") {
@@ -139,6 +150,28 @@ fn parse(text: &str) -> Vec<FileDiff> {
         }
     }
     files
+}
+
+/// The path in `a/P b/P`. Without renames both sides are the same. Git quotes special characters.
+fn path(sides: &str) -> String {
+    let side = sides.get(..sides.len() / 2).unwrap_or(sides);
+    let Some(quoted) = side.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return side.strip_prefix("a/").unwrap_or(side).to_owned();
+    };
+    let mut path = String::new();
+    let mut characters = quoted.strip_prefix("a/").unwrap_or(quoted).chars();
+    while let Some(c) = characters.next() {
+        path.push(match c {
+            '\\' => match characters.next() {
+                Some('t') => '\t',
+                Some('n') => '\n',
+                Some(other) => other,
+                None => break,
+            },
+            _ => c,
+        });
+    }
+    path
 }
 
 /// Reads `@@ -a,b +c,d @@` as `((a, b), (c, d))`.
@@ -170,5 +203,14 @@ mod tests {
                 hunks: vec![1..=2, 10..=10],
             }]
         );
+    }
+
+    #[test]
+    fn quoted_paths_are_read_back() {
+        assert_eq!(
+            path(r#""a/say \"hi\"\\.rs" "b/say \"hi\"\\.rs""#),
+            r#"say "hi"\.rs"#
+        );
+        assert_eq!(path("a/x b/y.rs b/x b/y.rs"), "x b/y.rs");
     }
 }

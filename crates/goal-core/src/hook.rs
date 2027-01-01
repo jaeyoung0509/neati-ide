@@ -5,7 +5,7 @@ use crate::{Result, clip, git};
 use serde_json::Value;
 use std::path::Path;
 
-/// Characters kept of each string in a stored payload.
+/// Characters kept of a prompt, a command or a reply.
 const MAX_FIELD: usize = 4000;
 
 /// Records one hook call. The first prompt in a repository without an open goal starts one.
@@ -42,12 +42,18 @@ fn event(input: &Value, root: &Path) -> Option<NewEvent> {
     let arguments = input.get("tool_input").unwrap_or(&Value::Null);
     let name = text(input, "hook_event_name");
     let (kind, line) = match name.as_str() {
-        "UserPromptSubmit" => ("prompt", text(input, "prompt")),
+        "UserPromptSubmit" => match text(input, "prompt") {
+            // Claude Code reports finished background work this way. The user did not write it.
+            prompt if prompt.starts_with("<task-notification>") => return None,
+            prompt => ("prompt", prompt),
+        },
         "Stop" => ("reply", text(input, "last_assistant_message")),
         "SubagentStop" => ("subagent", text(input, "agent_type")),
         "PostToolUse" | "PostToolUseFailure" => match tool.as_str() {
             // Its own calls are not part of the work on the goal.
             "Bash" if text(arguments, "command").starts_with("neati-goal ") => return None,
+            // Nothing tells later whether a command in the background succeeded.
+            "Bash" if in_background(input) => ("background", text(arguments, "command")),
             "Bash" => ("command", text(arguments, "command")),
             "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
                 let path = [
@@ -56,7 +62,9 @@ fn event(input: &Value, root: &Path) -> Option<NewEvent> {
                 ]
                 .concat();
                 // Scratch files elsewhere do not change the goal.
-                let inside = Path::new(&path).strip_prefix(root).ok()?;
+                let path = Path::new(&path);
+                let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+                let inside = path.strip_prefix(root).ok()?;
                 ("edit", inside.to_string_lossy().into_owned())
             }
             _ => ("tool", tool),
@@ -66,23 +74,17 @@ fn event(input: &Value, root: &Path) -> Option<NewEvent> {
     if line.is_empty() {
         return None;
     }
-    let mut payload = input.clone();
-    shorten(&mut payload);
     Some(NewEvent {
         agent: "claude",
         session: text(input, "session_id"),
         kind,
         text: clip(&line, MAX_FIELD),
         ok: name != "PostToolUseFailure",
-        payload: payload.to_string(),
     })
 }
 
-fn shorten(value: &mut Value) {
-    match value {
-        Value::String(text) => *text = clip(text, MAX_FIELD),
-        Value::Array(items) => items.iter_mut().for_each(shorten),
-        Value::Object(fields) => fields.values_mut().for_each(shorten),
-        _ => {}
-    }
+/// Whether a command was started in the background, or moved there by the user.
+fn in_background(input: &Value) -> bool {
+    input["tool_input"]["run_in_background"] == true
+        || input["tool_response"]["backgroundTaskId"].is_string()
 }

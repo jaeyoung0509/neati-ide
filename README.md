@@ -24,8 +24,6 @@ In Winc, open **Settings → Plugins → Add Plugin**, add the `winc-plugin` fol
 
 ## Usage
 
-The panel's interface is currently in Korean only. The labels are given in parentheses below.
-
 1. In a Winc terminal, go to the repository you want to work on and start Claude Code. Replace the path with the place where you cloned this repository.
 
    ```bash
@@ -34,20 +32,22 @@ The panel's interface is currently in Korean only. The labels are given in paren
 
 2. Work as usual. Your first request (or `/goal …`) becomes the goal.
 3. When the work is done, enter `/neati:playback`. Claude writes a review, and it appears in the Goal panel.
-4. Press **Next** (다음) to jump to the code of each step. **Needs judgement** (판단할 것만) plays only the steps that need your decision, checks without a confirmed pass, and steps that changed since the last review.
+4. Press **Next** to jump to the code of each step. **Needs judgement** plays only the steps that need your decision, checks without a confirmed pass, and steps that changed since the last review.
 5. To change something, type a request on that step. The panel puts `/neati:fix` into the terminal running Claude, and you press Enter yourself. The next review marks the steps that changed.
-6. Press **Approve goal** (Goal 승인) to finish. Your next request starts a new goal.
+6. Press **Approve goal** to finish. Your next request starts a new goal.
 
 ## Good to know
 
-- Test results come from the **recorded runs**, not from what Claude says. If files changed after a run, or a pipe hides whether it passed, the review says so.
-- The recorded prompts, commands and replies are stored only on your computer, in `~/.neati-goal/goals.db`. Set `NEATI_GOAL_DB` to use another location.
-- To keep the state before and after the work, it creates `refs/neati-goal/…` refs in your repository. It does not touch your branches, index or working files.
+- Test results come from the **recorded runs**, not from what Claude says. If files changed after a run, or a pipe or a background run hides whether it passed, the review says so.
+- The panel is in English or Korean. It follows your system language, and you can choose one in the plugin's settings in Winc.
+- Prompts, commands, replies, the names of edited files and the reviews are stored only on your computer, in `~/.neati-goal/goals.db`. Set `NEATI_GOAL_DB` to use another location.
+- To keep the state before and after the work, it creates `refs/neati-goal/…` refs in your repository. They include untracked files that are not ignored, so keep secrets in `.gitignore`. Your branches, index and working files are not touched, and a normal `git push` does not send these refs.
 
 ## Limitations
 
-- The full flow has not been clicked through in an installed Winc app yet. The panel and the jumps to code were checked by connecting the plugin to the renderer in Winc's source.
+- The full flow has not been clicked through in an installed Winc app yet. The panel, the jumps to code and the diff view were checked by connecting the plugin to the renderer in Winc's source.
 - Winc lets a plugin open files only right after a click, so there is no hands-free playback. Jumping to a line in the diff view is not possible either.
+- Deleting or reverting a file after a test run is not noticed, so that run still counts as passed.
 - Codex is not supported yet.
 
 ## Structure

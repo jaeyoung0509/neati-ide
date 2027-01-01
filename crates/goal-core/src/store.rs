@@ -14,12 +14,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_open_goal ON goals(root) WHERE closed IS N
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, goal INTEGER NOT NULL REFERENCES goals(id), at INTEGER NOT NULL,
   agent TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL,
-  ok INTEGER NOT NULL, payload TEXT NOT NULL);
+  ok INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS events_of_goal ON events(goal, id);
 CREATE TABLE IF NOT EXISTS reviews (
   id INTEGER PRIMARY KEY, goal INTEGER NOT NULL REFERENCES goals(id), at INTEGER NOT NULL,
   tree TEXT NOT NULL, summary TEXT NOT NULL, steps TEXT NOT NULL, uncovered TEXT NOT NULL,
   added INTEGER NOT NULL, removed INTEGER NOT NULL, files INTEGER NOT NULL);
+-- done: 0 new, 2 shown to the agent, 1 answered by a review
 CREATE TABLE IF NOT EXISTS feedback (
   id INTEGER PRIMARY KEY, goal INTEGER NOT NULL REFERENCES goals(id), at INTEGER NOT NULL,
   step TEXT NOT NULL, place TEXT NOT NULL, text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0);
@@ -50,7 +51,6 @@ pub struct Goal {
     /// Tree of the working directory when the goal started.
     pub base: String,
     pub status: Status,
-    pub created: i64,
 }
 
 /// What is known about one recorded event before it is stored.
@@ -61,7 +61,6 @@ pub struct NewEvent {
     pub kind: &'static str,
     pub text: String,
     pub ok: bool,
-    pub payload: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,14 +109,13 @@ fn goal(row: &Row) -> rusqlite::Result<Goal> {
             "waiting" => Status::Waiting,
             _ => Status::Working,
         },
-        created: row.get(5)?,
     })
 }
 
-const GOAL: &str = "SELECT id, title, root, base, status, created FROM goals";
+const GOAL: &str = "SELECT id, title, root, base, status FROM goals";
 
 impl Store {
-    /// Opens the database, readable by its owner only: events hold commands and their output.
+    /// Opens the database, readable by its owner only: it holds prompts and code.
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent().filter(|dir| !dir.exists()) {
             std::fs::create_dir_all(dir)?;
@@ -189,8 +187,8 @@ impl Store {
 
     pub fn record(&self, goal: i64, event: &NewEvent) -> Result<()> {
         self.db.execute(
-            "INSERT INTO events (goal, at, agent, session, kind, text, ok, payload)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO events (goal, at, agent, session, kind, text, ok)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
             params![
                 goal,
                 now(),
@@ -198,8 +196,7 @@ impl Store {
                 event.session,
                 event.kind,
                 event.text,
-                event.ok,
-                event.payload
+                event.ok
             ],
         )?;
         Ok(())
@@ -252,7 +249,7 @@ impl Store {
         Ok(Some(review))
     }
 
-    /// Stores a review. The requests it answers are done, and the goal waits for its user.
+    /// Stores a review. The requests the agent has seen are done, and the goal waits for its user.
     pub fn save_review(&mut self, goal: &Goal, review: &Review) -> Result<i64> {
         let transaction = self.db.transaction()?;
         transaction.execute(
@@ -271,7 +268,10 @@ impl Store {
             ],
         )?;
         let id = transaction.last_insert_rowid();
-        transaction.execute("UPDATE feedback SET done = 1 WHERE goal = ?", [goal.id])?;
+        transaction.execute(
+            "UPDATE feedback SET done = 1 WHERE goal = ? AND done = 2",
+            [goal.id],
+        )?;
         transaction.execute(
             "UPDATE goals SET status = 'waiting' WHERE id = ?",
             [goal.id],
@@ -293,10 +293,19 @@ impl Store {
         self.set_status(goal, Status::Working)
     }
 
+    /// Notes that the agent has read these requests, so that its next review answers them.
+    pub fn show_feedback(&self, requests: &[Feedback]) -> Result<()> {
+        for request in requests {
+            self.db
+                .execute("UPDATE feedback SET done = 2 WHERE id = ?", [request.id])?;
+        }
+        Ok(())
+    }
+
     /// Requests that no review has answered yet.
     pub fn open_feedback(&self, goal: i64) -> Result<Vec<Feedback>> {
         let mut statement = self.db.prepare(
-            "SELECT id, step, place, text FROM feedback WHERE goal = ? AND done = 0 ORDER BY id",
+            "SELECT id, step, place, text FROM feedback WHERE goal = ? AND done != 1 ORDER BY id",
         )?;
         let rows = statement.query_map([goal], |row| {
             Ok(Feedback {

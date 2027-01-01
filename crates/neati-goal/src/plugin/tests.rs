@@ -40,7 +40,10 @@ impl Bench {
             root,
         };
         let workspace = json!({"path": bench.root, "remote": null});
-        bench.send("winc/initialize", json!({"workspace": workspace}));
+        bench.send(
+            "winc/initialize",
+            json!({"workspace": workspace, "settings": {"language": "en"}}),
+        );
         bench.send("winc/pageOpened", json!({"page": "playback", "tab": 1}));
         bench
     }
@@ -122,7 +125,8 @@ fn a_request_is_stored_and_handed_to_the_claude_terminal() {
     );
 
     let terminals = json!([{"tab": 1, "title": "zsh", "active": true},
-                           {"tab": 2, "title": "work", "process": "claude", "active": false}]);
+                           {"tab": 2, "title": "work", "process": "claude", "active": false},
+                           {"tab": 3, "title": "claude-notes", "process": "zsh", "active": true}]);
     let sent =
         bench.deliver(json!({"jsonrpc": "2.0", "id": id, "result": {"terminals": terminals}}));
     let paste = find(&sent, "winc/pasteTerminalText");
@@ -138,4 +142,22 @@ fn approving_closes_the_goal() {
     bench.click("approve");
     assert_eq!(bench.plugin.store.open_goal(&bench.root).unwrap(), None);
     assert_eq!(bench.plugin.goal.as_ref().unwrap().status, Status::Approved);
+}
+
+#[test]
+fn the_language_setting_changes_the_page_at_once() {
+    let mut bench = Bench::new();
+    let sent = bench.send(
+        "winc/settingsChanged",
+        json!({"settings": {"language": "ko"}}),
+    );
+    assert!(find(&sent, "winc/render").to_string().contains("리뷰 재생"));
+    let sent = bench.send(
+        "winc/settingsChanged",
+        json!({"settings": {"language": "en"}}),
+    );
+    let page = find(&sent, "winc/render").to_string();
+    assert!(page.contains("Play review"));
+    let korean = |c: char| ('가'..='힣').contains(&c);
+    assert!(!page.contains(korean), "{page}");
 }

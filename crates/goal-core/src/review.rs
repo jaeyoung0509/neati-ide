@@ -60,7 +60,7 @@ pub enum Proof {
     /// The last recorded run succeeded, but files were edited after it.
     Outdated,
     Failed,
-    /// It ran, but its exit status is not that of the check, as in `test | tail`.
+    /// It ran, but whether the check passed is unknown, as in `test | tail` or in the background.
     Unclear,
     /// No such run was recorded.
     Missing,
@@ -217,15 +217,19 @@ fn check(goal: &Goal, tree: &str, draft: Draft, events: &[Event], edited: i64) -
 fn proof(events: &[Event], command: &str, edited: i64) -> Proof {
     let run = events
         .iter()
-        .rposition(|event| event.kind == "command" && event.text == command.trim());
+        .rposition(|event| is_run(event) && event.text == command.trim());
     match run {
         None => Proof::Missing,
         Some(at) if !events[at].ok => Proof::Failed,
         Some(at) if edited > events[at].at => Proof::Outdated,
         Some(at) if events[at..].iter().any(|event| event.kind == "edit") => Proof::Outdated,
-        Some(_) if hides_status(command) => Proof::Unclear,
+        Some(at) if events[at].kind == "background" || hides_status(command) => Proof::Unclear,
         Some(_) => Proof::Passed,
     }
+}
+
+fn is_run(event: &Event) -> bool {
+    event.kind == "command" || event.kind == "background"
 }
 
 /// Whether `command` can succeed although the check in it failed: the shell reports only the last
@@ -237,7 +241,8 @@ fn hides_status(command: &str) -> bool {
     while let Some(c) = characters.next() {
         let next = characters.peek().copied();
         match (quote, c) {
-            (Some(open), _) if c == open && previous != '\\' => quote = None,
+            // A backslash is an ordinary character between single quotes.
+            (Some(open), _) if c == open && (c == '\'' || previous != '\\') => quote = None,
             (Some(_), _) => {}
             (None, '\'' | '"') if previous != '\\' => quote = Some(c),
             (None, '|') if next == Some('|') || previous == '|' => return true,
@@ -290,6 +295,7 @@ mod tests {
             "t; echo done",
             "t\necho",
             "t &",
+            r"grep 'a\' x | tail",
         ] {
             assert!(hides_status(command), "{command}");
         }
